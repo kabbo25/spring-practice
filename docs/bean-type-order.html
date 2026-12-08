@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spring Bean Type Order</title>
+<meta name="claude:search" content="A learning page about a Spring dependency injection pitfall: a @Bean method that declares an interface return type cannot be injected by its concrete class until the bean has been created, so startup depends on which service Spring creates first. A simulator lets you pick the creation order and the return type and watch each step succeed or fail. Includes real run output, how Spring decides bean creation order, where this bites in real apps, and the fix.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical lesson for a senior engineer, calm and exact
+   IDEA a precision instrument: the bean factory's step log read like a gauge, one orange pointer on the step that breaks
+   PICTURE a live simulator: two switches (who is created first, what gateway() declares) driving the step log, a gateway readout and the verdict
+   COLOUR aluminium ground, black ink, one orange pointer for the failing path; night graphite
+   TYPE Geist 500/700 + Geist, Geist Mono for code
+   LAYOUT laptop: title + one-line answer across the top, simulator full width (controls and gateway readout left, steps right); phone: stacked title, simulator, controls */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#111214,#e9eaec);--soft:light-dark(#5b5f66,#a4a8ae);--panel:light-dark(#f6f7f8,#1c1e21);--line:light-dark(#c9cbcf,#33363b);--hot:#ff4f00;--hotbg:light-dark(#fff0e8,#2a1a12);--ok:light-dark(#111214,#e9eaec);--code:light-dark(#ffffff,#101113)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05;letter-spacing:-.02em;font-weight:700;margin:0 0 14px;text-wrap:balance;max-width:20ch}
+h2{font-size:clamp(24px,2.6vw,30px);line-height:1.1;letter-spacing:-.015em;margin:0 0 14px;text-wrap:balance}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.lead{font-size:18px;color:var(--ink);max-width:62ch}
+.muted{color:var(--soft)}
+code,pre{font-family:"Geist Mono",ui-monospace,monospace;font-size:14px}
+code{overflow-wrap:anywhere}
+p code,li code,td code{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+nav.scroll{display:flex;gap:6px 20px;flex-wrap:wrap;margin-top:18px;font-size:15px}
+nav a{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line);padding-block:6px}
+nav a:hover{border-color:var(--hot)}
+.sim{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);border:1px solid var(--line);background:var(--panel);border-radius:10px;overflow:hidden}
+.ctl{padding:22px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:18px}
+.seg legend{font-weight:500;margin-bottom:8px;padding:0}
+.seg{border:0;margin:0;padding:0}
+.seg div{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg input{position:absolute;opacity:0}
+.seg label{min-height:44px;display:flex;align-items:center;justify-content:center;text-align:center;padding:8px 10px;cursor:pointer;font-family:"Geist Mono",monospace;font-size:14px;background:var(--code)}
+.seg label+input+label{border-left:1px solid var(--line)}
+.seg input:checked+label{background:var(--ink);color:var(--bg)}
+.seg input:focus-visible+label{outline:3px solid var(--hot);outline-offset:-3px}
+.gw{border:1px solid var(--line);background:var(--code);border-radius:8px;padding:14px 16px}
+.gw .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line)}
+.gw .row:first-of-type{border-top:0}
+.gw b{font-family:"Geist Mono",monospace;font-weight:500;white-space:nowrap}
+.gw .none{color:var(--soft)}
+.verdict{font-size:clamp(26px,3vw,34px);font-weight:700;letter-spacing:-.02em;line-height:1.1}
+.verdict.bad{color:var(--hot)}
+.steps{padding:22px;display:flex;flex-direction:column;gap:0;counter-reset:s}
+.steps h3{margin-bottom:12px}
+.st{display:grid;grid-template-columns:34px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--line);animation:in .35s ease both}
+.st:first-of-type{border-top:0}
+.st .n{width:30px;height:30px;border-radius:50%;border:1.5px solid var(--ink);display:grid;place-items:center;font-weight:700;font-size:14px}
+.st.bad .n{background:var(--hot);border-color:var(--hot);color:#fff}
+.st.bad{background:var(--hotbg);margin-inline:-22px;padding-inline:22px}
+.st p{margin:0}
+.st .q{font-family:"Geist Mono",monospace;font-size:14px;color:var(--soft);margin-top:4px}
+.st.bad .q{color:var(--ink)}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.st{animation:none}}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+.codebox{position:relative;background:var(--code);border:1px solid var(--line);border-radius:8px;margin:10px 0 0}
+.codebox pre{margin:0;padding:16px;overflow-x:auto;line-height:1.5}
+.copy{position:absolute;top:8px;right:8px;min-height:32px;padding:4px 10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:6px;font:13px Geist,sans-serif;cursor:pointer}
+.copy:focus-visible{outline:3px solid var(--hot)}
+.hot{color:var(--hot);font-weight:500}
+.k{color:var(--soft)}
+figure{margin:0}
+figure svg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{color:var(--soft);font-size:15px;margin-top:10px;max-width:70ch}
+.diag{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;overflow-x:auto}
+.diag svg{min-width:640px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:10px 12px;border-top:1px solid var(--line)}
+th{font-weight:500;color:var(--soft);border-top:0}
+ol.order{margin:0;padding-left:22px;max-width:70ch}
+ol.order li{margin-bottom:10px}
+.fix{border-left:4px solid var(--ink);padding-left:16px}
+footer{color:var(--soft);font-size:14px}
+@media(max-width:760px){.sim{grid-template-columns:minmax(0,1fr)}.ctl{border-right:0;border-bottom:1px solid var(--line)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-top:1px solid var(--line)}.stack td{display:block;border:0;padding:3px 0}.stack td::before{content:attr(data-l);display:block;color:var(--soft);font-size:13px}}
+</style>
+</head>
+<body>
+
+<header class="band" style="padding-bottom:20px">
+<div class="wrap">
+<h1>A @Bean that returns an interface can't be injected by its class until it exists</h1>
+<p class="lead">If <code>gateway()</code> declares <code>PaymentGateway</code>, a constructor asking for <code>BkashGateway</code> only works when some other bean already forced the gateway to be created. So startup depends on which service Spring happens to create first. Try both orders below.</p>
+<nav class="scroll" aria-label="Sections">
+<a href="#simulator">Simulator</a><a href="#code">The code</a><a href="#why">Why it happens</a><a href="#order">Who decides the order</a><a href="#real">Where it bites</a><a href="#fix">The fix</a><a href="#run">Run it</a>
+</nav>
+</div>
+</header>
+
+<section class="band" id="simulator" style="padding-top:8px">
+<div class="wrap">
+<div class="sim">
+<div class="ctl">
+<fieldset class="seg">
+<legend>Spring creates first</legend>
+<div>
+<input type="radio" name="first" id="first-order" value="order" checked><label for="first-order">OrderService</label>
+<input type="radio" name="first" id="first-refund" value="refund"><label for="first-refund">RefundService</label>
+</div>
+</fieldset>
+<fieldset class="seg">
+<legend><code>gateway()</code> return type</legend>
+<div>
+<input type="radio" name="ret" id="ret-iface" value="PaymentGateway" checked><label for="ret-iface">PaymentGateway</label>
+<input type="radio" name="ret" id="ret-conc" value="BkashGateway"><label for="ret-conc">BkashGateway</label>
+</div>
+</fieldset>
+<div class="gw" aria-live="polite">
+<h3>Bean <code>gateway</code></h3>
+<div class="row"><span>Declared type</span><b id="gw-decl">PaymentGateway</b></div>
+<div class="row"><span>Real object</span><b id="gw-real" class="none">not created</b></div>
+</div>
+<div>
+<div class="muted" style="font-size:14px">Result</div>
+<div id="verdict" class="verdict">Context starts</div>
+<p id="verdict-note" class="muted" style="margin-top:6px;font-size:15px"></p>
+</div>
+</div>
+<div class="steps">
+<h3>What Spring does, step by step</h3>
+<div id="steps"></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="code">
+<div class="wrap">
+<h2>The code: two services, one gateway</h2>
+<p>Both services need the same bean. They just ask for it by different types.</p>
+<div class="grid2">
+<div class="card"><h3>Services</h3>
+<div class="codebox"><button class="copy" type="button">Copy</button><pre><code>@Service
+public class OrderService {
+    public OrderService(<span class="hot">PaymentGateway</span> gateway) { }
+}
+
+@Service
+public class RefundService {
+    public RefundService(<span class="hot">BkashGateway</span> gateway) { }
+}</code></pre></div></div>
+<div class="card"><h3>Configuration</h3>
+<div class="codebox"><button class="copy" type="button">Copy</button><pre><code>public interface PaymentGateway { }
+public class BkashGateway implements PaymentGateway { }
+
+@Configuration
+public class AppConfig {
+    @Bean
+    public <span class="hot">PaymentGateway</span> gateway() {
+        return new BkashGateway();
+    }
+}</code></pre></div></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="why">
+<div class="wrap">
+<h2>Before the bean exists, Spring only knows the method's return type</h2>
+<p>To match a constructor parameter, Spring asks each bean definition "are you this type?". A <code>@Bean</code> method that hasn't run yet can only answer with its declared return type. Spring won't call the factory method early just to find out what it would return.</p>
+<div class="diag">
+<figure>
+<svg viewBox="0 0 900 250" role="img" aria-label="Decision when RefundService asks for BkashGateway: if the gateway bean already exists, Spring checks the real object and matches; if not, it checks the declared type PaymentGateway and fails.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="14" fill="currentColor">
+<rect x="10" y="95" width="200" height="60" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="110" y="120" text-anchor="middle" font-weight="700">RefundService</text>
+<text x="110" y="140" text-anchor="middle">needs BkashGateway</text>
+<line x1="210" y1="125" x2="290" y2="125" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<polygon points="390,70 490,125 390,180 290,125" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="390" y="120" text-anchor="middle" font-weight="700">gateway</text>
+<text x="390" y="138" text-anchor="middle">created yet?</text>
+<line x1="490" y1="125" x2="560" y2="55" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="500" y="76" text-anchor="end">yes</text>
+<line x1="490" y1="125" x2="560" y2="195" stroke="#ff4f00" stroke-width="2.5" marker-end="url(#ar)"/>
+<text x="500" y="186" text-anchor="end" fill="#ff4f00" font-weight="700">no</text>
+<rect x="565" y="20" width="325" height="70" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="580" y="47">checks the real object: BkashGateway</text>
+<text x="580" y="70" font-weight="700">match, injection works</text>
+<rect x="565" y="160" width="325" height="70" rx="8" fill="none" stroke="#ff4f00" stroke-width="2.5"/>
+<text x="580" y="187">checks the declared type: PaymentGateway</text>
+<text x="580" y="210" font-weight="700" fill="#ff4f00">no match: NoSuchBeanDefinitionException</text>
+</g>
+</svg>
+<figcaption>The same bean definition gives a different answer depending on whether it has been created yet. OrderService asks for <code>PaymentGateway</code>, which always matches, so creating OrderService first is what makes RefundService work.</figcaption>
+</figure>
+</div>
+</div>
+</section>
+
+<section class="band" id="order">
+<div class="wrap grid2">
+<div>
+<h2>Who decides the order: Spring, and it doesn't promise one</h2>
+<ol class="order">
+<li><b>Registration order.</b> At startup Spring keeps a list of bean definitions and creates singletons from the top down.</li>
+<li><b>Component scanning fills that list.</b> Classes are registered in the order the scan finds them, which in practice is roughly alphabetical by package path, then class name. <code>OrderService</code> comes before <code>RefundService</code>, so today's app works by luck.</li>
+<li><b>Dependencies go first.</b> Creating a bean first creates everything it needs, so the first bean created may be a dependency of an earlier bean in the list.</li>
+<li><b><code>@Bean</code> methods are registered later</b>, while <code>@Configuration</code> classes are processed. So <code>gateway</code> is created only when a service asks for it, never before.</li>
+</ol>
+<p class="muted"><code>@Order</code> does not change creation order. It only sorts beans injected as a <code>List</code>.</p>
+</div>
+<div class="card">
+<h3>The scan order today</h3>
+<div class="codebox"><pre><code>com/example/order/OrderService.class   <span class="k">← found 1st</span>
+com/example/order/RefundService.class  <span class="k">← found 2nd</span>
+
+<span class="k">bean list after refresh():</span>
+[appConfig, orderService, refundService, gateway]
+                                          <span class="hot">↑ added last</span></code></pre></div>
+<p class="muted" style="margin-top:12px">"O" sorts before "R", so OrderService creates the gateway and RefundService then finds it. Rename a package or add a bean and that can change.</p>
+</div>
+</div>
+</section>
+
+<section class="band" id="real">
+<div class="wrap">
+<h2>Where RefundService ends up first in a real app</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Situation</th><th>Why RefundService is created first</th></tr></thead>
+<tbody id="cases"></tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band" id="fix">
+<div class="wrap grid2">
+<div class="fix">
+<h2>The fix: declare the concrete type on the @Bean</h2>
+<p>When the return type is <code>BkashGateway</code>, Spring knows the real type before the bean exists, so the order stops mattering. <code>OrderService(PaymentGateway)</code> still works, because a <code>BkashGateway</code> is a <code>PaymentGateway</code>.</p>
+<p><b>Rule of thumb:</b> declare the most specific type a <code>@Bean</code> method returns, or have every consumer inject the interface.</p>
+</div>
+<div class="codebox"><button class="copy" type="button">Copy</button><pre><code>@Bean
+public <span class="hot">BkashGateway</span> gateway() {   <span class="k">// concrete type</span>
+    return new BkashGateway();
+}</code></pre></div>
+</div>
+</section>
+
+<section class="band" id="run">
+<div class="wrap grid2">
+<div>
+<h2>Real output from the demo project</h2>
+<p>A small Spring 7.1 project on Java 25 registers RefundService before OrderService with <code>AnnotationConfigApplicationContext.register(...)</code>, so startup fails. Clone <a href="https://github.com/kabbo25/spring-practice">github.com/kabbo25/spring-practice</a> and run <code>mvn spring-boot:run</code>. To see the fix, change <code>gateway()</code> to return <code>BkashGateway</code>.</p>
+<p class="muted">Component scanning is deliberately not used: it would always pick OrderService first, and the failure would never show.</p>
+</div>
+<div class="codebox"><button class="copy" type="button">Copy</button><pre><code>=== RefundService first, @Bean returns PaymentGateway ===
+   bean 'gateway' declared type (what Spring sees BEFORE creating it): PaymentGateway
+   RESULT: <span class="hot">FAILED</span>
+   <span class="hot">NoSuchBeanDefinitionException: No qualifying bean of type
+   'com.example.beantype.BkashGateway' available</span></code></pre></div>
+</div>
+</section>
+
+<footer class="band" style="padding-top:0"><div class="wrap">Verified with spring-context 7.1.0 on OpenJDK 25. The same behaviour applies to Spring 6.x and Spring Boot 3.x.</div></footer>
+
+<script>
+{
+const cases=[
+["A controller that sorts earlier needs it, e.g. AdminController(RefundService r)","Admin… is scanned first, so Spring creates RefundService for it before OrderService."],
+["A package rename: billing/RefundService and order/OrderService","\"billing\" sorts before \"order\"."],
+["Tests: @SpringBootTest(classes = {RefundService.class, AppConfig.class}), @WebMvcTest and other partial contexts","OrderService isn't loaded at all, so the test fails while the real app starts fine. This is the most common way people hit it."],
+["@Lazy on OrderService, or spring.main.lazy-initialization=true","OrderService isn't created at startup, so nothing creates the gateway early."],
+["@DependsOn(\"refundService\") somewhere","The order is forced directly."],
+["A new service that needs BkashGateway and sorts before Order…","Any new class like that breaks startup."]
+];
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById('cases').innerHTML=cases.map(([a,b])=>`<tr><td data-l="Situation">${esc(a)}</td><td data-l="Why">${esc(b)}</td></tr>`).join('');
+
+const need={order:'PaymentGateway',refund:'BkashGateway'};
+const name={order:'OrderService',refund:'RefundService'};
+const stepsEl=document.getElementById('steps');
+function simulate(first,ret){
+  const order=first==='order'?['order','refund']:['refund','order'];
+  const out=[];let created=false,failed=false;
+  for(const s of order){
+    const n=need[s];
+    if(created){
+      out.push({t:`Spring creates ${name[s]}, which needs ${n}.`,q:`gateway exists → real object is BkashGateway → is it a ${n}? yes`});
+      out.push({t:`${name[s]} gets the BkashGateway.`,q:'injected'});
+      continue;
+    }
+    const match=n==='PaymentGateway'||ret==='BkashGateway';
+    if(match){
+      out.push({t:`Spring creates ${name[s]}, which needs ${n}.`,q:`gateway not created → declared type is ${ret} → is it a ${n}? yes`});
+      out.push({t:'Spring calls gateway(), which runs new BkashGateway(). The real object now exists.',q:'real type now known: BkashGateway'});
+      out.push({t:`${name[s]} gets the BkashGateway.`,q:'injected'});
+      created=true;
+    }else{
+      out.push({t:`Spring creates ${name[s]}, which needs ${n}.`,q:`gateway not created → declared type is ${ret} → is it a ${n}? not guaranteed, so no`,bad:true});
+      out.push({t:`No bean matches. Startup stops with NoSuchBeanDefinitionException: No qualifying bean of type 'BkashGateway' available.`,q:'gateway() is never called',bad:true});
+      failed=true;break;
+    }
+  }
+  return {out,created,failed};
+}
+function render(){
+  const first=document.querySelector('input[name=first]:checked').value;
+  const ret=document.querySelector('input[name=ret]:checked').value;
+  const r=simulate(first,ret);
+  stepsEl.innerHTML=r.out.map((s,i)=>`<div class="st${s.bad?' bad':''}" style="animation-delay:${i*70}ms"><span class="n">${i+1}</span><div><p>${esc(s.t)}</p><div class="q">${esc(s.q)}</div></div></div>`).join('');
+  document.getElementById('gw-decl').textContent=ret;
+  const real=document.getElementById('gw-real');
+  real.textContent=r.created?'BkashGateway':'not created';
+  real.className=r.created?'':'none';
+  const v=document.getElementById('verdict');
+  v.textContent=r.failed?'Startup fails':'Context starts';
+  v.className='verdict'+(r.failed?' bad':'');
+  document.getElementById('verdict-note').textContent=r.failed
+    ?'Switch the return type to BkashGateway to fix it without changing the order.'
+    :(ret==='BkashGateway'?'The declared type already matches both services, so the order doesn’t matter.':(first==='order'?'Works only because OrderService created the gateway first. Swap the order to see it break.':''));
+}
+document.querySelectorAll('.seg input').forEach(i=>i.addEventListener('change',render));
+render();
+
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',async()=>{
+  const t=b.parentElement.querySelector('pre').innerText;
+  try{await navigator.clipboard.writeText(t);b.textContent='Copied'}catch(e){b.textContent='Copy failed'}
+  setTimeout(()=>b.textContent='Copy',1500);
+}));
+}
+</script>
+</body>
+</html>
